@@ -1486,6 +1486,7 @@
     <h2>¡Pedido enviado!</h2>
     <p>El pedido ha sido registrado correctamente en Odoo.</p>
     <div class="modal-ref" id="modal-ref"></div>
+    <p id="modal-ok-note" style="display:none;margin-top:10px;padding:8px 10px;border-radius:8px;background:#fff7e0;color:#7a5a00;font-size:13px"></p>
     <button class="btn-primary" id="btn-reset">Hacer otro pedido</button>
   </div>
 </div>
@@ -1592,6 +1593,7 @@
     <h2>¡Cobro registrado!</h2>
     <p id="modal-cobro-msg">El pago ha sido registrado en Odoo correctamente.</p>
     <div class="modal-ref" id="modal-cobro-ref"></div>
+    <p id="modal-cobro-note" style="display:none;margin-top:10px;padding:8px 10px;border-radius:8px;background:#fff7e0;color:#7a5a00;font-size:13px"></p>
     <button class="btn-primary" id="btn-cobro-ok-close">Aceptar</button>
   </div>
 </div>
@@ -2006,6 +2008,48 @@
       function(r) { clearTimeout(timer); return r; },
       function(e) { clearTimeout(timer); throw (e && e.name === 'AbortError') ? new Error('timeout') : e; }
     );
+  }
+
+  // ── ANTI-DUPLICADOS ─────────────────────────────────
+  // Cada envío lleva una clave única. Si se reintenta (doble pulsación, red
+  // que se corta, respuesta perdida) se reutiliza la MISMA clave y el servidor
+  // devuelve lo ya grabado en vez de crear otro pedido/cobro en Odoo.
+  // La clave cambia sola si cambia el contenido (otras líneas, otras facturas...).
+  var envioTokens = {};
+  function tokenPara(tipo, firma) {
+    var t = envioTokens[tipo];
+    if (!t || t.firma !== firma) {
+      t = envioTokens[tipo] = {
+        firma: firma,
+        token: Date.now().toString(36) + Math.random().toString(36).slice(2, 10)
+      };
+    }
+    return t.token;
+  }
+  function olvidarToken(tipo) { delete envioTokens[tipo]; }
+
+  // POST/PUT con tiempo límite y UN reintento automático con la misma clave
+  // si falla la conexión o el servidor no responde (502/503/504).
+  function enviarSeguro(url, method, bodyObj, ms) {
+    var opts = function () {
+      return {
+        method: method,
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+        body: JSON.stringify(bodyObj)
+      };
+    };
+    function intento() {
+      return fetchWithTimeout(url, opts(), ms || 60000).then(function (r) {
+        if (r.status === 502 || r.status === 503 || r.status === 504) throw new Error('gateway');
+        return r.json().then(
+          function (d) { return { ok: r.ok, data: d || {} }; },
+          function ()  { return { ok: false, data: { detail: 'Error del servidor (' + r.status + ')' } }; }
+        );
+      });
+    }
+    return intento().catch(function () {
+      return new Promise(function (res) { setTimeout(res, 2500); }).then(intento);
+    });
   }
 
   function showClientsList(clients, keepFilters) {
@@ -2666,24 +2710,23 @@ grid.appendChild(card);
       ? API + '/orders/' + modifyingOrderId + '?partner_id=' + selectedClient.id
       : API + '/orders?partner_id=' + selectedClient.id;
     var method = modifyingOrderId ? 'PUT' : 'POST';
+    var body = {
+      lines: lines,
+      notes: document.getElementById('order-notes').value.trim() || null,
+      delivery_date: document.getElementById('order-delivery-date').value || null,
+      shipping_id: getShippingId()
+    };
+    if (!modifyingOrderId) {
+      body.client_token = tokenPara('pedido', JSON.stringify([selectedClient.id, body]));
+    }
 
-    fetch(url, {
-      method: method,
-      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
-      body: JSON.stringify({
-        lines: lines,
-        notes: document.getElementById('order-notes').value.trim() || null,
-        delivery_date: document.getElementById('order-delivery-date').value || null,
-        shipping_id: getShippingId()
-      })
-    })
-    .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+    enviarSeguro(url, method, body, 60000)
     .then(function (res) {
       btnOrder.disabled = false;
       btnOrder.innerHTML = 'Confirmar pedido';
-      modifyingOrderId = null;
       historyLoaded = false;
       if (!res.ok) {
+        // Se mantiene modifyingOrderId: si reintenta, sigue MODIFICANDO (no crea otro)
         var detalle = res.data.detail;
         if (Array.isArray(detalle)) {
           // Error de validación FastAPI — extraer el mensaje
@@ -2695,7 +2738,17 @@ grid.appendChild(card);
         modalErr.classList.add('open');
         return;
       }
+      modifyingOrderId = null;
+      olvidarToken('pedido');
       modalRef.textContent = res.data.order_ref;
+      var okNote = document.getElementById('modal-ok-note');
+      if (res.data.duplicado) {
+        okNote.textContent = 'Este pedido ya había llegado a Odoo antes; no se ha duplicado. ' +
+          'Si querías cambiar algo, usa "Modificar" en el historial.';
+        okNote.style.display = 'block';
+      } else {
+        okNote.style.display = 'none';
+      }
       visitedClients[selectedClient.id] = true;
       document.querySelectorAll('.client-card').forEach(function(cd){
         if(+cd.dataset.clientId===selectedClient.id) cd.classList.add('visited');
@@ -2704,7 +2757,11 @@ grid.appendChild(card);
       modalOk.classList.add('open');
     })
     .catch(function () {
-      btnOrder.disabled = false; btnOrder.innerHTML = 'Confirmar pedido'; modifyingOrderId = null;
+      // Sin respuesta tras reintentar. NO se borra modifyingOrderId ni la clave:
+      // si vuelve a pulsar y el pedido ya estaba grabado, no se duplica.
+      btnOrder.disabled = false; btnOrder.innerHTML = 'Confirmar pedido';
+      modalErrMsg.textContent = 'No se ha podido confirmar el pedido (conexión lenta o sin cobertura). ' +
+        'Vuelve a pulsar "Confirmar pedido": si ya se había grabado, NO se duplicará.';
       modalErr.classList.add('open');
     });
   });
@@ -4994,18 +5051,17 @@ grid.appendChild(card);
         ? 'Cobro con tarjeta TPV — ' + vendorName
         : 'Cobro en efectivo — ' + vendorName;
 
-    fetch(API + '/invoices/pay?partner_id=' + selectedClient.id, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
-      body: JSON.stringify({
-        invoice_ids: keys,
-        journal_id: selectedJournalId,
-        memo: memo,
-        amount: importeCustom,  // importe personalizado (puede ser parcial)
-        metodo: selectedMetodo  // 'efectivo', 'pagare' o 'tarjeta'
-      })
-    })
-    .then(function(r) { return r.json().then(function(d) { return { ok: r.ok, data: d }; }); })
+    var cobroBody = {
+      invoice_ids: keys,
+      journal_id: selectedJournalId,
+      memo: memo,
+      amount: importeCustom,  // importe personalizado (puede ser parcial)
+      metodo: selectedMetodo  // 'efectivo', 'pagare' o 'tarjeta'
+    };
+    cobroBody.client_token = tokenPara('cobro', JSON.stringify(
+      [selectedClient.id, keys.slice().sort(), importeCustom, selectedMetodo, selectedJournalId]));
+
+    enviarSeguro(API + '/invoices/pay?partner_id=' + selectedClient.id, 'POST', cobroBody, 60000)
     .then(function(res) {
       btnCobrar.disabled = false;
       btnCobrar.innerHTML = 'Registrar cobro';
@@ -5014,7 +5070,16 @@ grid.appendChild(card);
         modalErr.classList.add('open');
         return;
       }
-      var names = res.data.invoices_paid.join(', ');
+      olvidarToken('cobro');
+      var names = (res.data.invoices_paid || []).join(', ');
+      var cNote = document.getElementById('modal-cobro-note');
+      var avisos = [];
+      if (res.data.duplicado) avisos.push('Este cobro ya estaba registrado' +
+        (res.data.payment_ref ? ' (' + res.data.payment_ref + ')' : '') + '; no se ha duplicado.');
+      if (res.data.conciliado === false) avisos.push('⚠️ El cobro se ha grabado pero no ha quedado enlazado a la factura. Avisa a oficina' +
+        (res.data.payment_ref ? ' indicando ' + res.data.payment_ref : '') + '. NO lo vuelvas a pasar.');
+      cNote.textContent = avisos.join(' ');
+      cNote.style.display = avisos.length ? 'block' : 'none';
       document.getElementById('modal-cobro-msg').textContent =
         fmt(res.data.amount) + ' € cobrados — ' + ({efectivo: 'Efectivo', pagare: 'Pagaré', tarjeta: 'Tarjeta TPV'})[selectedMetodo];
       document.getElementById('modal-cobro-ref').textContent = names;
@@ -5026,7 +5091,8 @@ grid.appendChild(card);
     .catch(function() {
       btnCobrar.disabled = false;
       btnCobrar.innerHTML = 'Registrar cobro';
-      modalErrMsg.textContent = 'Error de conexión al registrar el cobro.';
+      modalErrMsg.textContent = 'No se ha podido confirmar el cobro (conexión lenta o sin cobertura). ' +
+        'Vuelve a pulsar "Registrar cobro" SIN cambiar nada: si ya se había grabado, NO se duplicará.';
       modalErr.classList.add('open');
     });
   });
