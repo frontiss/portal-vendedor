@@ -2052,6 +2052,19 @@
     });
   }
 
+  // Stock en cajas. Tolera decimales (cajas de 2,5 uds) y si queda menos de
+  // una caja muestra las unidades sueltas en vez de "0 cj".
+  function stockEtiqueta(stock, boxQty) {
+    if (!(boxQty > 1)) return { cajas: stock, label: fmtUds(stock) };
+    var cajas = Math.floor(stock / boxQty + 1e-6);
+    if (cajas < 1 && stock > 0) return { cajas: 0, label: fmtUds(stock) + ' uds' };
+    return { cajas: cajas, label: cajas + ' cj' };
+  }
+  function fmtUds(n) {
+    n = Math.round(n * 100) / 100;
+    return (n % 1 === 0) ? String(n) : String(n).replace('.', ',');
+  }
+
   function showClientsList(clients, keepFilters) {
     allClients = clients || [];
     var subtitle = document.getElementById('clients-subtitle');
@@ -2515,8 +2528,9 @@
       var stock = p.stock !== undefined ? p.stock : null;
       var stockHtml = '';
       if (stock !== null) {
-        var stockCajas = boxQty > 1 ? Math.floor(stock / boxQty) : stock;
-        var stockLabel = boxQty > 1 ? (stockCajas + ' cj') : stock;
+        var stockEt = stockEtiqueta(stock, boxQty);
+        var stockCajas = stockEt.cajas;
+        var stockLabel = stockEt.label;
         if (stock <= 0) stockHtml = '<span class="stock-badge stock-zero">Sin stock</span>';
         else if (stockCajas < 10) stockHtml = '<span class="stock-badge stock-low">Stock: ' + stockLabel + '</span>';
         else stockHtml = '<span class="stock-badge stock-ok">Stock: ' + stockLabel + '</span>';
@@ -3078,8 +3092,9 @@ grid.appendChild(card);
       var stock2 = p.stock !== undefined ? p.stock : null;
       var stockHtml2 = '';
       if (stock2 !== null) {
-        var stockCajas2 = boxQty > 1 ? Math.floor(stock2 / boxQty) : stock2;
-        var stockLabel2 = boxQty > 1 ? (stockCajas2 + ' cj') : stock2;
+        var stockEt2 = stockEtiqueta(stock2, boxQty);
+        var stockCajas2 = stockEt2.cajas;
+        var stockLabel2 = stockEt2.label;
         if (stock2 <= 0) stockHtml2 = '<span class="stock-badge stock-zero">Sin stock</span>';
         else if (stockCajas2 < 10) stockHtml2 = '<span class="stock-badge stock-low">Stock: ' + stockLabel2 + '</span>';
         else stockHtml2 = '<span class="stock-badge stock-ok">Stock: ' + stockLabel2 + '</span>';
