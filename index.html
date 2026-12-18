@@ -954,6 +954,7 @@
       <button class="btn-back" id="btn-recargar-odoo" style="font-size:12px;padding:6px 12px;display:none" title="Vaciar la caché del servidor y volver a leer todo de Odoo">⟳ Recargar Odoo</button>
       <button class="btn-back" id="btn-oferta-libre-nav" style="font-size:12px;padding:6px 12px">Oferta</button>
       <button class="btn-back" id="btn-analisis-nav" style="font-size:12px;padding:6px 12px">Análisis</button><button class="btn-back" id="btn-liquidacion-nav" style="font-size:12px;padding:6px 12px">Liquidación</button>
+      <button class="btn-back" id="btn-repartos-nav" style="font-size:12px;padding:6px 12px" title="Abrir la app de repartos">🚚 Repartos</button>
       <button class="btn-logout" id="btn-logout-clients" style="font-size:12px;padding:6px 12px">Salir</button>
     </div>
   </div>
@@ -3409,6 +3410,13 @@ grid.appendChild(card);
       btn.textContent = '↻';
       btn.disabled = false;
     });
+  });
+
+  // Abre la app de repartos con el usuario ya escrito (solo el usuario, nunca la contraseña)
+  document.getElementById('btn-repartos-nav').addEventListener('click', function(){
+    var u = '';
+    try { u = localStorage.getItem('session_login') || ''; } catch (e) {}
+    window.open('https://repartidores.comercialpuchol.com/' + (u ? '?u=' + encodeURIComponent(u) : ''), '_blank');
   });
 
   document.getElementById('btn-liquidacion-nav').addEventListener('click', function(){
